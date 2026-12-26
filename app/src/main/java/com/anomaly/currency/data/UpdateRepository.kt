@@ -48,7 +48,9 @@ class UpdateRepository(
 ) {
 
     private val api = UpdateApi(json, client)
+    private val installer = UpdateInstaller(context, client)
     private val checkLock = Mutex()
+    private val installLock = Mutex()
 
     val currentVersion: String = resolveInstalledVersion()
 
@@ -123,6 +125,24 @@ class UpdateRepository(
     fun dismissDialog() {
         if (_state.value.dialogVisible) {
             _state.value = _state.value.copy(dialogVisible = false)
+            val currentInstall = UpdateInstallBus.state.value
+            if (currentInstall !is InstallState.Downloading &&
+                currentInstall !is InstallState.Installing
+            ) {
+                UpdateInstallBus.update(InstallState.Idle)
+            }
+        }
+    }
+
+    /** Downloads and installs the release APK strictly for the current user. */
+    suspend fun downloadAndInstall() {
+        val apkUrl = _state.value.availableRelease?.apkDownloadUrl ?: return
+        if (installLock.isLocked) return
+        installLock.withLock {
+            installer.downloadAndInstall(
+                apkUrl = apkUrl,
+                currentVersion = currentVersion,
+            )
         }
     }
 
@@ -166,6 +186,7 @@ data class UpdateState(
     val checking: Boolean = false,
     val status: UpdateStatus = UpdateStatus.Idle,
     val dialogVisible: Boolean = false,
+    val install: InstallState = InstallState.Idle,
 ) {
     val availableRelease: ReleaseInfo?
         get() = (status as? UpdateStatus.Available)?.release

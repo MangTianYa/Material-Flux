@@ -149,9 +149,14 @@ fun CurrencyApp(
         UpdateDialog(
             currentVersion = state.update.currentVersion,
             release = release,
+            installState = state.update.install,
             onDownload = {
-                viewModel.dismissUpdateDialog()
-                openExternalUrl(context, release.apkDownloadUrl ?: release.releaseUrl)
+                if (release.apkDownloadUrl != null) {
+                    viewModel.downloadAndInstallUpdate()
+                } else {
+                    viewModel.dismissUpdateDialog()
+                    openExternalUrl(context, release.releaseUrl)
+                }
             },
             onOpenReleasePage = {
                 viewModel.dismissUpdateDialog()

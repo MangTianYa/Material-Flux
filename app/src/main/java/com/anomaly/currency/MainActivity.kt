@@ -83,9 +83,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        converterViewModel.saveSessionState()
+    }
+
     override fun onStop() {
         super.onStop()
-        converterViewModel.saveSessionState()
+        converterViewModel.flushSessionState()
     }
 
     private companion object {

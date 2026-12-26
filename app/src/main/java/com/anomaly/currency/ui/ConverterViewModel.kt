@@ -32,6 +32,7 @@ import com.anomaly.currency.data.RateError
 import com.anomaly.currency.data.RateRepository
 import com.anomaly.currency.data.RateTable
 import com.anomaly.currency.data.SettingsStore
+import com.anomaly.currency.data.UpdateInstallBus
 import com.anomaly.currency.data.UpdateRepository
 import com.anomaly.currency.data.UpdateState
 import com.anomaly.currency.data.UserPreferences
@@ -39,12 +40,18 @@ import com.anomaly.currency.ui.theme.ThemeMode
 import com.anomaly.currency.util.Money
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 
@@ -121,6 +128,9 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
+    private var lastPersistJob: Job? = null
+
+    @Volatile
     private var userEdited = false
 
     @Volatile
@@ -147,7 +157,8 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
                 repository.state,
                 editor,
                 updateRepository.state,
-            ) { prefs: UserPreferences, rates, ed, update ->
+                UpdateInstallBus.state,
+            ) { prefs: UserPreferences, rates, ed, update, install ->
                 prefsLoaded = true
                 ConverterUiState(
                     from = Currencies.resolve(prefs.from),
@@ -161,7 +172,7 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
                     fromCache = rates.fromCache,
                     themeMode = prefs.themeMode,
                     dynamicColor = prefs.dynamicColor,
-                    update = update,
+                    update = update.copy(install = install),
                 )
             }.collect { _state.value = it }
         }
@@ -176,6 +187,16 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
             sessionLoaded = true
             repository.primeFromLocal()
             repository.refresh()
+        }
+        // Checkpoint input/focus edits shortly after typing so even an abrupt
+        // swipe-away from Recents preserves the latest amount and currencies.
+        viewModelScope.launch {
+            editor.drop(1).collectLatest {
+                if (sessionLoaded || userEdited) {
+                    delay(150L)
+                    saveSessionState()
+                }
+            }
         }
         viewModelScope.launch {
             updateRepository.check(manual = false)
@@ -283,13 +304,17 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
         updateRepository.dismissDialog()
     }
 
-    /** Persists the active input and pair when the app moves to background or exits. */
+    fun downloadAndInstallUpdate() {
+        viewModelScope.launch { updateRepository.downloadAndInstall() }
+    }
+
+    /** Persists the active input and currency pair asynchronously. */
     fun saveSessionState() {
         if (!sessionLoaded && !userEdited) return
         val ed = editor.value
         val s = _state.value
         val includePair = prefsLoaded
-        persistScope.launch {
+        lastPersistJob = persistScope.launch {
             runCatching {
                 settings.saveSession(
                     input = ed.input,
@@ -297,6 +322,20 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
                     from = if (includePair) s.from.code else null,
                     to = if (includePair) s.to.code else null,
                 )
+            }
+        }
+    }
+
+    /**
+     * Triggers a session save and waits briefly for disk flush so closing the
+     * app immediately after editing still retains the latest amount and pair.
+     */
+    fun flushSessionState() {
+        saveSessionState()
+        val pending = lastPersistJob ?: return
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(300L) { pending.join() }
             }
         }
     }
