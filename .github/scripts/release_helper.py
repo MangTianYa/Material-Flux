@@ -128,13 +128,14 @@ def collect_commits(prev_tag: str, head_ref: str = "HEAD") -> list[Commit]:
     )
     commits: list[Commit] = []
     for record in raw.split("\x1e"):
-        record = record.strip()
+        record = record.strip("\r\n")
         if not record:
             continue
         parts = record.split("\x1f")
-        if len(parts) < 6:
+        if len(parts) < 5:
             continue
-        full_hash, short_hash, subject, author, date, body = [p.strip() for p in parts[:6]]
+        full_hash, short_hash, subject, author, date = [p.strip() for p in parts[:5]]
+        body = parts[5].strip() if len(parts) > 5 else ""
         if RELEASE_COMMIT_RE.match(subject):
             continue
 
