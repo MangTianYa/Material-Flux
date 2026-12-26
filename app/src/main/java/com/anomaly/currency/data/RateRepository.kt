@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 
 /**
  * Single source of truth for rates.
@@ -40,9 +41,10 @@ class RateRepository(
     private val context: Context,
     private val settings: SettingsStore,
     json: Json,
+    client: OkHttpClient = RateApi.defaultClient(),
 ) {
 
-    private val api = RateApi(json)
+    private val api = RateApi(json, client)
     private val refreshLock = Mutex()
 
     private val _state = MutableStateFlow(RateState())

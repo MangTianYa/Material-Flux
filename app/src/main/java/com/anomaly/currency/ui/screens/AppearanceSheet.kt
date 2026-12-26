@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,11 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.anomaly.currency.data.UpdateState
+import com.anomaly.currency.data.UpdateStatus
 import com.anomaly.currency.ui.components.AppIcons
 import com.anomaly.currency.ui.theme.ThemeMode
 
 /**
- * Appearance sheet: dark-mode selection plus dynamic color.
+ * Settings sheet: appearance controls (dark mode + dynamic color) and app
+ * update checks.
  *
  * Dark mode is a three-way choice rather than a boolean because "follow system"
  * is the Android-idiomatic default and users still need a hard override.
@@ -59,8 +63,12 @@ import com.anomaly.currency.ui.theme.ThemeMode
 fun AppearanceSheet(
     themeMode: ThemeMode,
     dynamicColor: Boolean,
+    update: UpdateState,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
+    onOpenReleasesPage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -76,13 +84,13 @@ fun AppearanceSheet(
                 .padding(bottom = 16.dp),
         ) {
             Text(
-                text = "外观",
+                text = "设置",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "深色模式与取色方案",
+                text = "外观与版本更新",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -122,6 +130,15 @@ fun AppearanceSheet(
                 enabled = dynamicColor,
                 supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 onChange = onDynamicColorChange,
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            UpdateCheckRow(
+                update = update,
+                onCheckUpdate = onCheckUpdate,
+                onOpenUpdate = onOpenUpdate,
+                onOpenReleasesPage = onOpenReleasesPage,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -203,6 +220,108 @@ private fun DynamicColorRow(
                 onCheckedChange = onChange,
                 enabled = supported,
             )
+        }
+    }
+}
+
+@Composable
+private fun UpdateCheckRow(
+    update: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
+    onOpenReleasesPage: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val available = update.availableRelease
+    val isAvailable = available != null
+    val versionLabel = update.currentVersion.ifBlank { "—" }
+
+    val title = if (available != null) {
+        "发现新版本 v${available.version}"
+    } else {
+        "检查更新"
+    }
+
+    val subtitle = when {
+        update.checking -> "正在检查新版本…"
+        isAvailable -> "当前 v$versionLabel · 点击查看详情并下载"
+        update.status is UpdateStatus.UpToDate -> "已是最新版本 · v$versionLabel"
+        update.status is UpdateStatus.Offline -> "当前无网络连接 · 当前 v$versionLabel"
+        update.status is UpdateStatus.RateLimited -> "请求过于频繁 · 点击前往 GitHub 发布页"
+        update.status is UpdateStatus.Failed -> "检查失败，点击重试 · 当前 v$versionLabel"
+        else -> "当前版本 v$versionLabel"
+    }
+
+    val container = if (isAvailable) scheme.primaryContainer else scheme.surfaceContainerHighest
+    val content = if (isAvailable) scheme.onPrimaryContainer else scheme.onSurface
+    val subContent = if (isAvailable) {
+        scheme.onPrimaryContainer.copy(alpha = 0.8f)
+    } else {
+        scheme.onSurfaceVariant
+    }
+
+    Surface(
+        onClick = {
+            when {
+                update.checking -> Unit
+                isAvailable -> onOpenUpdate()
+                update.status is UpdateStatus.RateLimited -> onOpenReleasesPage()
+                else -> onCheckUpdate()
+            }
+        },
+        enabled = !update.checking,
+        shape = RoundedCornerShape(20.dp),
+        color = container,
+        contentColor = content,
+        border = if (isAvailable) BorderStroke(1.5.dp, scheme.primary) else null,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = AppIcons.SystemUpdate,
+                contentDescription = null,
+                tint = if (isAvailable) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = content,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subContent,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            when {
+                update.checking -> CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+                isAvailable -> Icon(
+                    imageVector = AppIcons.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                update.status is UpdateStatus.RateLimited -> Icon(
+                    imageVector = AppIcons.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+                else -> Icon(
+                    imageVector = AppIcons.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

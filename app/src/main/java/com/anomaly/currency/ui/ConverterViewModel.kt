@@ -27,13 +27,19 @@ import androidx.lifecycle.viewModelScope
 import com.anomaly.currency.data.Currencies
 import com.anomaly.currency.data.Currency
 import com.anomaly.currency.data.Provenance
+import com.anomaly.currency.data.RateApi
 import com.anomaly.currency.data.RateError
 import com.anomaly.currency.data.RateRepository
 import com.anomaly.currency.data.RateTable
 import com.anomaly.currency.data.SettingsStore
+import com.anomaly.currency.data.UpdateRepository
+import com.anomaly.currency.data.UpdateState
 import com.anomaly.currency.data.UserPreferences
 import com.anomaly.currency.ui.theme.ThemeMode
 import com.anomaly.currency.util.Money
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,7 +49,16 @@ import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 
 /** Which side of the pair the user is typing into. */
-enum class ActiveField { From, To }
+enum class ActiveField {
+    From,
+    To,
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ActiveField =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: From
+    }
+}
 
 data class ConverterUiState(
     val from: Currency = Currencies.resolve("USD"),
@@ -57,6 +72,7 @@ data class ConverterUiState(
     val fromCache: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.System,
     val dynamicColor: Boolean = true,
+    val update: UpdateState = UpdateState(),
 ) {
     /** Multiplier for the direction the user is currently editing. */
     val rate: Double?
@@ -96,11 +112,27 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
         ignoreUnknownKeys = true
         isLenient = true
     }
+    private val httpClient = RateApi.defaultClient()
     private val settings = SettingsStore(app, json)
-    private val repository = RateRepository(app, settings, json)
+    private val repository = RateRepository(app, settings, json, httpClient)
+    private val updateRepository = UpdateRepository(app, settings, json, httpClient)
+
+    // Survives Activity destruction so exit-time session writes finish reliably.
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var userEdited = false
+
+    @Volatile
+    private var sessionLoaded = false
+
+    @Volatile
+    private var prefsLoaded = false
 
     private val editor = MutableStateFlow(EditorState())
-    private val _state = MutableStateFlow(ConverterUiState())
+    private val _state = MutableStateFlow(
+        ConverterUiState(update = updateRepository.state.value),
+    )
     val state: StateFlow<ConverterUiState> = _state.asStateFlow()
 
     private data class EditorState(
@@ -114,7 +146,9 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
                 settings.preferences,
                 repository.state,
                 editor,
-            ) { prefs: UserPreferences, rates, ed ->
+                updateRepository.state,
+            ) { prefs: UserPreferences, rates, ed, update ->
+                prefsLoaded = true
                 ConverterUiState(
                     from = Currencies.resolve(prefs.from),
                     to = Currencies.resolve(prefs.to),
@@ -127,16 +161,29 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
                     fromCache = rates.fromCache,
                     themeMode = prefs.themeMode,
                     dynamicColor = prefs.dynamicColor,
+                    update = update,
                 )
             }.collect { _state.value = it }
         }
         viewModelScope.launch {
+            val restored = runCatching { settings.lastSession() }.getOrNull()
+            if (restored != null && !userEdited) {
+                editor.value = EditorState(
+                    input = sanitize(restored.input),
+                    activeField = restored.activeField,
+                )
+            }
+            sessionLoaded = true
             repository.primeFromLocal()
             repository.refresh()
+        }
+        viewModelScope.launch {
+            updateRepository.check(manual = false)
         }
     }
 
     fun onInputChange(text: String) {
+        userEdited = true
         val sanitized = sanitize(text)
         editor.value = editor.value.copy(input = sanitized)
     }
@@ -144,6 +191,7 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
     fun onFieldFocused(field: ActiveField) {
         val current = editor.value
         if (current.activeField == field) return
+        userEdited = true
         // Carry the currently displayed converted value into the newly focused
         // field so the number under the caret does not jump.
         val converted = _state.value.result.replace(",", "")
@@ -164,6 +212,7 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun backspace() {
+        userEdited = true
         val current = editor.value.input
         editor.value = editor.value.copy(
             input = if (current.length <= 1) "0" else current.dropLast(1),
@@ -171,6 +220,7 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearInput() {
+        userEdited = true
         editor.value = editor.value.copy(input = "0")
     }
 
@@ -219,6 +269,41 @@ class ConverterViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch { repository.refresh(force = true) }
+    }
+
+    fun checkForUpdate() {
+        viewModelScope.launch { updateRepository.check(manual = true) }
+    }
+
+    fun openUpdateDialog() {
+        updateRepository.openDialog()
+    }
+
+    fun dismissUpdateDialog() {
+        updateRepository.dismissDialog()
+    }
+
+    /** Persists the active input and pair when the app moves to background or exits. */
+    fun saveSessionState() {
+        if (!sessionLoaded && !userEdited) return
+        val ed = editor.value
+        val s = _state.value
+        val includePair = prefsLoaded
+        persistScope.launch {
+            runCatching {
+                settings.saveSession(
+                    input = ed.input,
+                    activeField = ed.activeField,
+                    from = if (includePair) s.from.code else null,
+                    to = if (includePair) s.to.code else null,
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        saveSessionState()
+        super.onCleared()
     }
 
     /** Moves a freshly picked currency to the front of the favorites strip. */

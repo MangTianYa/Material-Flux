@@ -19,6 +19,9 @@
  */
 package com.anomaly.currency.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -28,13 +31,17 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.anomaly.currency.data.UpdateApi
 import com.anomaly.currency.ui.screens.AppearanceSheet
 import com.anomaly.currency.ui.screens.ConverterScreen
 import com.anomaly.currency.ui.screens.CurrencyPickerScreen
+import com.anomaly.currency.ui.screens.UpdateDialog
 
 /** Top-level destinations. Kept as a sealed type instead of pulling in Navigation-Compose. */
 private sealed interface Destination {
@@ -47,8 +54,15 @@ fun CurrencyApp(
     state: ConverterUiState,
     viewModel: ConverterViewModel,
 ) {
+    val context = LocalContext.current
     var destination by remember { mutableStateOf<Destination>(Destination.Converter) }
     var showAppearance by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.update.dialogVisible) {
+        if (state.update.dialogVisible) {
+            showAppearance = false
+        }
+    }
 
     BackHandler(enabled = destination !is Destination.Converter) {
         destination = Destination.Converter
@@ -114,9 +128,45 @@ fun CurrencyApp(
         AppearanceSheet(
             themeMode = state.themeMode,
             dynamicColor = state.dynamicColor,
+            update = state.update,
             onThemeModeChange = viewModel::setThemeMode,
             onDynamicColorChange = viewModel::setDynamicColor,
+            onCheckUpdate = viewModel::checkForUpdate,
+            onOpenUpdate = {
+                showAppearance = false
+                viewModel.openUpdateDialog()
+            },
+            onOpenReleasesPage = {
+                showAppearance = false
+                openExternalUrl(context, UpdateApi.RELEASES_PAGE_URL)
+            },
             onDismiss = { showAppearance = false },
         )
+    }
+
+    val release = state.update.availableRelease
+    if (state.update.dialogVisible && release != null) {
+        UpdateDialog(
+            currentVersion = state.update.currentVersion,
+            release = release,
+            onDownload = {
+                viewModel.dismissUpdateDialog()
+                openExternalUrl(context, release.apkDownloadUrl ?: release.releaseUrl)
+            },
+            onOpenReleasePage = {
+                viewModel.dismissUpdateDialog()
+                openExternalUrl(context, release.releaseUrl)
+            },
+            onDismiss = viewModel::dismissUpdateDialog,
+        )
+    }
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
     }
 }

@@ -30,8 +30,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.anomaly.currency.ui.ConverterViewModel
 import com.anomaly.currency.ui.CurrencyApp
 import com.anomaly.currency.ui.theme.CurrencyTheme
@@ -39,16 +39,22 @@ import com.anomaly.currency.ui.theme.ThemeMode
 
 class MainActivity : ComponentActivity() {
 
+    private lateinit var converterViewModel: ConverterViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        converterViewModel = ViewModelProvider(
+            this,
+            ConverterViewModel.Factory,
+        )[ConverterViewModel::class.java]
+
         // Transparent system bars; icon tint is re-evaluated per theme below.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(TRANSPARENT, TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(TRANSPARENT, TRANSPARENT),
         )
         setContent {
-            val vm: ConverterViewModel = viewModel(factory = ConverterViewModel.Factory)
-            val state by vm.state.collectAsStateWithLifecycle()
+            val state by converterViewModel.state.collectAsStateWithLifecycle()
 
             val systemDark = isSystemInDarkTheme()
             val dark = when (state.themeMode) {
@@ -71,10 +77,15 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = state.dynamicColor,
             ) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    CurrencyApp(state = state, viewModel = vm)
+                    CurrencyApp(state = state, viewModel = converterViewModel)
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        converterViewModel.saveSessionState()
     }
 
     private companion object {

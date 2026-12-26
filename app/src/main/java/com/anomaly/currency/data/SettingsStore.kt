@@ -27,6 +27,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.anomaly.currency.ui.ActiveField
 import com.anomaly.currency.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -46,10 +47,15 @@ class SettingsStore(context: Context, private val json: Json) {
         val from = stringPreferencesKey("from_code")
         val to = stringPreferencesKey("to_code")
         val favorites = stringPreferencesKey("favorites")
+        val lastInput = stringPreferencesKey("last_input")
+        val lastActiveField = stringPreferencesKey("last_active_field")
         val cachedRates = stringPreferencesKey("cached_rates")
         val cachedAt = longPreferencesKey("cached_at")
         val cachedEcbDate = stringPreferencesKey("cached_ecb_date")
         val cachedEcbCodes = stringPreferencesKey("cached_ecb_codes")
+        val cachedMetalCodes = stringPreferencesKey("cached_metal_codes")
+        val cachedCryptoCodes = stringPreferencesKey("cached_crypto_codes")
+        val lastUpdateCheckAt = longPreferencesKey("last_update_check_at")
     }
 
     val preferences: Flow<UserPreferences> = store.data.map { p ->
@@ -84,12 +90,50 @@ class SettingsStore(context: Context, private val json: Json) {
         store.edit { it[Keys.favorites] = codes.joinToString(",") }
     }
 
+    /** Persists the active converter session on exit so the next launch resumes seamlessly. */
+    suspend fun saveSession(
+        input: String,
+        activeField: ActiveField,
+        from: String? = null,
+        to: String? = null,
+    ) {
+        store.edit {
+            it[Keys.lastInput] = input
+            it[Keys.lastActiveField] = activeField.name
+            if (from != null && to != null) {
+                it[Keys.from] = from
+                it[Keys.to] = to
+            }
+        }
+    }
+
+    /** Last saved converter input and focused side, or null on first launch. */
+    suspend fun lastSession(): SessionState? {
+        val p = store.data.first()
+        val input = p[Keys.lastInput]
+        val field = p[Keys.lastActiveField]
+        if (input == null && field == null) return null
+        return SessionState(
+            input = input ?: "100",
+            activeField = ActiveField.fromKey(field),
+        )
+    }
+
+    suspend fun lastUpdateCheckAt(): Long =
+        store.data.first()[Keys.lastUpdateCheckAt] ?: 0L
+
+    suspend fun setLastUpdateCheckAt(millis: Long) {
+        store.edit { it[Keys.lastUpdateCheckAt] = millis }
+    }
+
     suspend fun cache(table: RateTable) {
         store.edit {
             it[Keys.cachedRates] = json.encodeToString(table.rates)
             it[Keys.cachedAt] = table.updatedAtMillis
             it[Keys.cachedEcbDate] = table.ecbDate
             it[Keys.cachedEcbCodes] = table.ecbCodes.joinToString(",")
+            it[Keys.cachedMetalCodes] = table.metalCodes.joinToString(",")
+            it[Keys.cachedCryptoCodes] = table.cryptoCodes.joinToString(",")
         }
     }
 
@@ -105,14 +149,23 @@ class SettingsStore(context: Context, private val json: Json) {
             rates = rates,
             updatedAtMillis = p[Keys.cachedAt] ?: 0L,
             ecbDate = p[Keys.cachedEcbDate].orEmpty(),
-            ecbCodes = p[Keys.cachedEcbCodes]
-                ?.split(',')
-                ?.filter { it.isNotBlank() }
-                ?.toSet()
-                ?: emptySet(),
+            ecbCodes = parseCodeSet(p[Keys.cachedEcbCodes]),
+            metalCodes = parseCodeSet(p[Keys.cachedMetalCodes]),
+            cryptoCodes = parseCodeSet(p[Keys.cachedCryptoCodes]),
         )
     }
+
+    private fun parseCodeSet(raw: String?): Set<String> =
+        raw?.split(',')
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet()
 }
+
+data class SessionState(
+    val input: String,
+    val activeField: ActiveField,
+)
 
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.System,

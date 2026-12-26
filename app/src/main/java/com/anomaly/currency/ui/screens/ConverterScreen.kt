@@ -40,6 +40,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -110,7 +112,15 @@ fun ConverterScreen(
                         }
                     }
                     IconButton(onClick = onOpenSettings) {
-                        Icon(AppIcons.Palette, contentDescription = "外观设置")
+                        BadgedBox(
+                            badge = {
+                                if (state.update.availableRelease != null) {
+                                    Badge()
+                                }
+                            },
+                        ) {
+                            Icon(AppIcons.Tune, contentDescription = "设置与更新")
+                        }
                     }
                 },
             )
