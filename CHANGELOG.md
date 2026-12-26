@@ -1,0 +1,48 @@
+# 更新日志
+
+本文件记录 Material Flux 各版本的功能更新、问题修复与工程变更。
+
+## v1.3.0（2026-12-26）
+
+### 变更概览
+- **版本**：`v1.3.0`（versionCode `4`）
+- **变更范围**：`v1.2.0 → v1.3.0`
+- **版本说明**：检测到新功能提交 (feat)，自动递增次版本号 (minor)：1.2.0 → 1.3.0
+- **构建时间**：2026-12-26 19:24 UTC+8
+- **变更统计**：共 `3` 次提交，涉及 `38` 个文件（`+3123` / `-248` 行）
+
+### 详细更新日志
+#### ✨ 新增功能（1）
+- search UI, metals and crypto, CI/release workflows（[`ce6845f`](https://github.com/MangTianYa/Material-Flux/commit/ce6845f4f514de57471337d4897d19c79b0a474c) · MangTianYa · 2026-09-04）
+  - Currency coverage 166 -> 190:
+  - Add the four ISO 4217 precious-metal codes from api.gold-api.com, which
+  - quotes USD per troy ounce, so a USD-based rate is the reciprocal.
+  - Add 20 digital assets from Coinbase's keyless exchange-rates endpoint,
+  - already USD-based. Curated by liquidity; the endpoint serves 600+
+
+#### 🧪 测试与构建工程（1）
+- use a PKCS12 release keystore with v2+v3 signing（[`8f17cdc`](https://github.com/MangTianYa/Material-Flux/commit/8f17cdcfb23ea7b040fa49a0ea4ce61e88e1be3e) · MangTianYa · 2026-09-04）
+  - Default the store path to keystore/release.jks and the type to PKCS12;
+  - JKS is a proprietary format keytool itself warns about. Enable v3
+  - explicitly (it carries the rotation proof) and disable v1, which is only
+  - consulted below API 24 and our minSdk floor is 24.
+  - In CI, pass every secret through the environment rather than interpolating
+
+#### 📝 文档与其他变更（1）
+- relicense under GPL-3.0（[`b22fecb`](https://github.com/MangTianYa/Material-Flux/commit/b22fecb14d9e9da0c69a1530be660421b3d6679d) · MangTianYa · 2026-09-04）
+  - The previous license was not in the SPDX list, so GitHub reported it as
+  - NOASSERTION and tooling treated the project as unlicensed. It also rested
+  - on a copyright claim that most jurisdictions do not grant for AI-generated
+  - output, which undercuts the grant itself.
+  - GPL-3.0 keeps derivatives open, so nobody can repackage this closed-source
+
+### 涉及模块分布
+- **界面与交互**：14 个文件
+- **数据与汇率引擎**：11 个文件
+- **CI 与构建脚本**：4 个文件
+- **单元测试**：4 个文件
+- **项目文档与许可**：3 个文件
+- **其他文件**：1 个文件
+- **计算与格式化工具**：1 个文件
+
+**完整代码对比**：[v1.2.0...v1.3.0](https://github.com/MangTianYa/Material-Flux/compare/v1.2.0...v1.3.0)
