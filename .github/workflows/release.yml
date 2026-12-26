@@ -1,0 +1,146 @@
+name: 编译并发布 Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: '版本号递增方式（auto 根据提交记录自动判断）'
+        type: choice
+        default: 'auto'
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 编译 Release 并自动推送至 Releases
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::未找到 sdkmanager（ANDROID_HOME=$ANDROID_HOME）"
+            exit 1
+          fi
+          (yes || true) | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::缺少 Release 签名 Secret:$MISSING"
+            exit 1
+          fi
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 -d > keystore/release.jks
+          {
+            echo "storeFile=keystore/release.jks"
+            echo "storeType=PKCS12"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Bump version automatically
+        id: meta
+        run: |
+          echo "content_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/release.py bump --bump "${{ inputs.bump || 'auto' }}"
+
+      - name: Run unit tests and assemble Release APK
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Verify Release signature and compute checksum
+        id: apk
+        run: |
+          APK="${{ steps.meta.outputs.apk }}"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          CERT_INFO=$("$BT/apksigner" verify --print-certs "$APK")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
+            echo "::error::检测到 Debug 签名，已中止发布！"
+            exit 1
+          fi
+          echo "sha256=$(sha256sum "$APK" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c%s "$APK")" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: Generate detailed Chinese changelog
+        run: |
+          python3 .github/scripts/release.py notes \
+            --version "${{ steps.meta.outputs.version }}" \
+            --code "${{ steps.meta.outputs.code }}" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --prev-tag "${{ steps.meta.outputs.prev_tag }}" \
+            --reason "${{ steps.meta.outputs.reason }}" \
+            --repo "${{ github.repository }}" \
+            --date-readable "${{ steps.meta.outputs.date_readable }}" \
+            --head-ref "${{ steps.meta.outputs.content_sha }}" \
+            --commit-sha "${{ steps.meta.outputs.content_sha }}" \
+            --apk-name "${{ steps.meta.outputs.apk }}" \
+            --apk-size "${{ steps.apk.outputs.size }}" \
+            --sha256 "${{ steps.apk.outputs.sha256 }}" \
+            --output release-notes.md \
+            --update-changelog CHANGELOG.md
+
+      - name: Commit version & changelog and push tag
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts CHANGELOG.md
+          git commit -m "chore(release): 发布 $TAG [skip ci]"
+          git push origin HEAD:main
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Material Flux ${{ steps.meta.outputs.tag }} (${{ steps.meta.outputs.date }})
+          body_path: release-notes.md
+          files: ${{ steps.meta.outputs.apk }}
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -rf keystore keystore.properties
