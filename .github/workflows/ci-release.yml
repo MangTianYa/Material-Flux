@@ -1,16 +1,25 @@
-name: 自动版本发布
+name: CI 构建与自动发布
 
-# 支持两种发布方式：
-# 1. 手动触发（推荐）：根据上次发布以来的提交记录自动递增版本号（auto / patch / minor / major / custom），
-#    自动更新 app/build.gradle.kts 与 CHANGELOG.md、打标签并发布带详细中文日志的 GitHub Release。
-# 2. 推送 v* 标签：校验标签与 app/build.gradle.kts 一致后直接构建并发布。
+# 统一工作流，合并构建测试与自动版本发布：
+# - Pull Request：运行单元测试、Debug/Release 打包、签名校验与中文日志预览（不修改版本、不发布 Release）。
+# - 推送到 main：自动计算新版本号、更新 app/build.gradle.kts 与 CHANGELOG.md、运行测试与打包，
+#   全部通过后自动提交版本变更、打标签并发布带详细中文日志的 GitHub Release（提交含 [skip release] 时仅构建测试）。
+# - 推送 v* 标签：校验标签与版本号一致后执行测试、打包并发布 Release。
+# - 手动触发：可自由控制是否发布 Release、版本号递增策略、自定义版本号与预发布标记。
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: '发布 GitHub Release（取消勾选则仅执行测试与构建）'
+        type: boolean
+        default: true
       bump:
         description: '版本号更新方式（auto 根据提交记录自动判断）'
         type: choice
@@ -35,15 +44,16 @@ on:
         default: true
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    name: 自动更新版本并发布 Release
+  ci-release:
+    name: 测试、构建与自动发布
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -53,7 +63,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -72,23 +82,38 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Plan target version
+      - name: Plan version and release mode
         id: meta
+        env:
+          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
           CONTENT_SHA=$(git rev-parse HEAD)
           echo "content_sha=$CONTENT_SHA" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            python3 .github/scripts/release_helper.py plan --mode auto
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
             python3 .github/scripts/release_helper.py plan \
               --mode tag \
               --ref-tag "${{ github.ref_name }}"
-          else
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_release=${{ inputs.publish_release }}" >> "$GITHUB_OUTPUT"
             python3 .github/scripts/release_helper.py plan \
               --mode "${{ inputs.bump || 'auto' }}" \
               --custom-version "${{ inputs.custom_version }}"
+          else
+            if echo "$HEAD_MSG" | grep -qi '\[skip release\]'; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            fi
+            python3 .github/scripts/release_helper.py plan --mode auto
           fi
 
-      - name: Apply version bump and update CHANGELOG.md
-        if: steps.meta.outputs.should_bump == 'true'
+      - name: Apply automatic version bump and update CHANGELOG.md
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.should_bump == 'true'
         run: |
           python3 .github/scripts/release_helper.py apply-bump \
             --version "${{ steps.meta.outputs.version }}" \
@@ -111,6 +136,14 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest
+          retention-days: 14
+
       - name: Decode release keystore
         id: sign
         env:
@@ -121,7 +154,7 @@ jobs:
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "has_key=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未配置 KEYSTORE_BASE64，Release APK 将使用 Debug 密钥签名，不可用于正式分发。"
+            echo "::notice::未配置 KEYSTORE_BASE64，Release APK 将使用 Debug 密钥签名。"
             exit 0
           fi
           mkdir -p keystore
@@ -135,24 +168,33 @@ jobs:
           } > keystore.properties
           echo "has_key=true" >> "$GITHUB_OUTPUT"
 
-      - name: Assemble release
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Assemble debug and release APKs
+        run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Name APK, verify signature and compute checksum
         id: apk
         run: |
-          APK="${{ steps.meta.outputs.apk }}"
-          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          if [ "${{ steps.meta.outputs.should_release }}" = "true" ]; then
+            APK_NAME="${{ steps.meta.outputs.apk }}"
+            VER_LABEL="${{ steps.meta.outputs.version }}"
+          else
+            APK_NAME="MaterialFlux-${{ steps.meta.outputs.current_version }}-release.apk"
+            VER_LABEL="${{ steps.meta.outputs.current_version }}"
+          fi
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs "$APK"
-          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
-          SIZE=$(stat -c%s "$APK")
+          "$BT/apksigner" verify --print-certs "$APK_NAME"
+          SHA=$(sha256sum "$APK_NAME" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$APK_NAME")
+          echo "name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "ver_label=$VER_LABEL" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
-          ls -lh "$APK"
+          ls -lh "$APK_NAME" app/build/outputs/apk/debug/app-debug.apk
 
       - name: Commit bumped version and push tag
         id: publish_git
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           if [ "${{ github.ref_type }}" != "tag" ]; then
@@ -178,8 +220,12 @@ jobs:
           FINAL_SHA=$(git rev-parse HEAD)
           echo "sha=$FINAL_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Generate Chinese release notes
+      - name: Generate Chinese release notes and summary
         run: |
+          COMMIT_SHA="${{ steps.publish_git.outputs.sha }}"
+          if [ -z "$COMMIT_SHA" ]; then
+            COMMIT_SHA="${{ github.sha }}"
+          fi
           python3 .github/scripts/release_helper.py changelog \
             --version "${{ steps.meta.outputs.version }}" \
             --code "${{ steps.meta.outputs.code }}" \
@@ -190,8 +236,8 @@ jobs:
             --bump-reason "${{ steps.meta.outputs.bump_reason }}" \
             --head-ref "${{ steps.meta.outputs.content_sha }}" \
             --release-footer \
-            --commit-sha "${{ steps.publish_git.outputs.sha }}" \
-            --apk-name "${{ steps.meta.outputs.apk }}" \
+            --commit-sha "$COMMIT_SHA" \
+            --apk-name "${{ steps.apk.outputs.name }}" \
             --apk-size "${{ steps.apk.outputs.size }}" \
             --sha256 "${{ steps.apk.outputs.sha256 }}" \
             --signed-with-release-key "${{ steps.sign.outputs.has_key }}" \
@@ -199,13 +245,35 @@ jobs:
             --step-summary
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Material Flux ${{ steps.meta.outputs.tag }} (${{ steps.meta.outputs.date }})
           prerelease: ${{ inputs.prerelease || false }}
           body_path: release-notes.md
-          files: ${{ steps.meta.outputs.apk }}
+          files: ${{ steps.apk.outputs.name }}
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaterialFlux-${{ steps.apk.outputs.ver_label }}-release
+          path: ${{ steps.apk.outputs.name }}
+          retention-days: 30
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaterialFlux-${{ steps.apk.outputs.ver_label }}-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Upload Chinese changelog artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: changelog-${{ steps.meta.outputs.tag }}
+          path: release-notes.md
+          retention-days: 14
 
       - name: Clean up signing material
         if: always()
