@@ -2,6 +2,31 @@
 
 本文件记录 Material Flux 各版本的功能更新、问题修复与工程变更。
 
+## v1.3.2（2026-12-26）
+
+### 版本概览
+- **版本号**：`v1.3.2`（versionCode `6`）
+- **变更范围**：`v1.3.1 → v1.3.2`
+- **版本策略**：检测到修复或工程变更，自动递增修订号 (patch)：1.3.1 → 1.3.2
+- **构建时间**：2026-12-26 19:49 UTC+8
+- **代码统计**：共 `4` 次提交，涉及 `4` 个文件（`+590` / `-897` 行）
+
+### 详细更新日志
+#### 🐛 问题修复（1）
+- **[ci]** preserve single-line commits when parsing git log in release_helper [skip release]（[`532cc9c`](https://github.com/MangTianYa/Material-Flux/commit/532cc9c2c60c6c228f3916b7b99591313a113a08) · MangTianYa · 2026-12-26）
+
+#### 🧪 测试与构建（2）
+- add clean Release build with Chinese changelog and auto publish to Releases（[`0378425`](https://github.com/MangTianYa/Material-Flux/commit/037842552d771fde7c4f4de3ac7ef34d4babaa44) · MangTianYa · 2026-12-26）
+- enforce release keystore signing for official releases [skip release]（[`15bb423`](https://github.com/MangTianYa/Material-Flux/commit/15bb423e5ae1de68cb708617c47b62b971cb71da) · MangTianYa · 2026-12-26）
+
+#### 📝 文档与其他（1）
+- remove existing GitHub CI workflows for clean rewrite（[`278306f`](https://github.com/MangTianYa/Material-Flux/commit/278306f9f6c5432d29b2ba9b784582f66707733d) · MangTianYa · 2026-12-26）
+
+### 涉及模块与文件
+- **构建与发布配置**：`release.py`、`release_helper.py`、`ci-release.yml`、`release.yml`（4 个文件）
+
+**完整代码对比**：[v1.3.1...v1.3.2](https://github.com/MangTianYa/Material-Flux/compare/v1.3.1...v1.3.2)
+
 ## v1.3.1（2026-12-26）
 
 ### 变更概览
